@@ -1,5 +1,29 @@
 # ==============================================================================
-# SENSITIVITY & BOOTSTRAP STABILITY FOR WING-LENGTH THRESHOLD 
+# TECHNICAL OVERVIEW: TERRESTRIAL BOOTSTRAP AND THRESHOLD STABILITY
+# ==============================================================================
+# Prerequisite: Run major preprocessing scripts (e.g., figure-01.R, figure-02.R, 
+# or figure-03.R) first so that `tree_dat` is loaded in your R environment.
+#
+# Methodological Summary:
+# To evaluate the statistical robustness and sampling stability of the primary 
+# wing length threshold identified in the terrestrial avian subset, we conducted 
+# a non parametric bootstrap resampling procedure (N = 1,000 iterations). In 
+# each iteration, the terrestrial species dataset was resampled with replacement, 
+# and a recursive partitioning regression tree was refitted using ANOVA splitting 
+# criteria across all available morphological and ecological predictors 
+# (functional distinctiveness, culmen beak length, wing length, body mass, 
+# migratory status, and trophic niche).
+#
+# Trees were pruned using complexity parameter (cp) tuning via 10 fold cross 
+# validation. Across bootstrap replicates, we tracked:
+#   1. Root Split Selection Frequency: Proportion of iterations in which wing 
+#      length was independently selected as the primary discriminator at the 
+#      root node.
+#   2. Threshold Distribution: Median and 95% confidence intervals of the optimal 
+#      splitting threshold across iterations where wing length served as root.
+#   3. Effect Size Robustness: Magnitude and directional consistency of the 
+#      log transformed microplastic burden difference between smaller (<= 163 mm) 
+#      and larger (> 163 mm) terrestrial species across resampled datasets.
 # ==============================================================================
 
 set.seed(42)
