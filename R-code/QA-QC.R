@@ -7,8 +7,7 @@
 # study-level group means, properly weighted via the study random intercept
 # - but they CANNOT be interpreted as causal ("method X extracts more
 # efficiently than method Y"), since method is confounded with every other
-# unmeasured difference between the studies that used it. Report only the
-# association, with this caveat stated explicitly.
+# unmeasured difference between the studies that used it. 
 ################################################################################
 
 library(here)
@@ -29,7 +28,7 @@ df <- qa_data %>%
 cat(sprintf("Analysis records: %d, studies: %d\n", nrow(df), n_distinct(df$study_id)))
 
 # ==========================================================================
-# PREPARE FACTOR — unchanged from original: all categories kept for the
+# PREPARE FACTOR : all categories kept for the
 # descriptive plot, only categories with >=2 studies enter the model
 # ==========================================================================
 
@@ -57,7 +56,7 @@ identification <- prepare_factor(df, "Identification")
 season         <- prepare_factor(df, "Season")
 
 # ==========================================================================
-# MIXED-EFFECTS MODELS — unchanged
+# MIXED-EFFECTS MODELS 
 # ==========================================================================
 
 m_extraction     <- lmer(logMP ~ factor_value + (1 | study_id), data = extraction$model, REML = FALSE)
@@ -79,7 +78,7 @@ emm_season_df         <- emm_to_df(m_season)
 
 # ==========================================================================
 # Tested-vs-descriptive-only
-# distinction, single muted color, no overlapping labels
+# distinction
 # ==========================================================================
 
 make_method_plot <- function(data, emm_data, x_title, p_value, panel_tag) {

@@ -1,11 +1,35 @@
-################################################################################
-# PGLS ANALYSIS AND BRANCH-LENGTH SENSITIVITY
-################################################################################
+# ==============================================================================
+# TECHNICAL OVERVIEW: PGLS MODELS, BRANCH-LENGTH SENSITIVITY, AND DIAGNOSTICS
+# ==============================================================================
+# Prerequisite: Ensure that major upstream preprocessing scripts (such as 
+# pPCA construction and tree loading routines) have been executed so that 
+# `scores_df` and `tree` are available in your R environment.
+#
+# Methodological Summary:
+# To account for phylogenetic non independence among avian species, we fitted 
+# phylogenetic generalized least squares (PGLS) models across morphology, 
+# ecology, and global specifications using maximum likelihood estimation for 
+# Pagel's lambda:
+#   1. Common Dataset Preparation: Standardized species identifiers, filtered 
+#      complete cases across all predictors, and pruned the reference phylogeny 
+#      to match included taxa.
+#   2. Branch-Length Sensitivity: Refitted all multivariate specifications 
+#      under alternative tree transformations, including Grafen's arbitrated 
+#      branch lengths with power parameters set to 0.5 and 2.0, to confirm 
+#      that conclusions were robust to branch-length scaling assumptions.
+#   3. Likelihood Profiles and Diagnostics: Computed 95% profile likelihood 
+#      confidence intervals for Pagel's lambda via likelihood ratio tests and 
+#      generated residual diagnostic plots (residuals versus fitted values and 
+#      normal Q-Q plots) to verify model adequacy and homoscedasticity.
+# ==============================================================================
 
 library(ape)
 library(caper)
+library(dplyr)
 
-# 1. Verify that the pPCA scores contain the required variables
+# ==============================================================================
+# 1. VERIFY PCOA SCORES AND PREPARE COMMON PGLS DATASET
+# ==============================================================================
 
 required_vars <- c(
   "species_std", "logMP", "PC1", "PC2",
@@ -21,8 +45,6 @@ if (length(missing_vars) > 0) {
     ". Run the pPCA section first and check scores_df."
   )
 }
-
-# 2. Prepare one common dataset for all PGLS models
 
 pgls_df <- as.data.frame(scores_df)
 
@@ -57,8 +79,7 @@ if (nlevels(pgls_df$Habitat) < 2 ||
   stop("At least one categorical predictor has fewer than two levels in the complete-case dataset.")
 }
 
-# 3. Match the phylogeny to the PGLS dataset
-
+# Match phylogeny to PGLS dataset
 pgls_tree <- ape::keep.tip(
   tree,
   pgls_df$species_std_caper
@@ -78,7 +99,10 @@ stopifnot(
 
 cat("\nPGLS species included:", nrow(pgls_df), "\n")
 
-# 4. Fit the three original PGLS models using the same species
+
+# ==============================================================================
+# 2. FIT ORIGINAL PGLS MODELS AND COMPARE AIC
+# ==============================================================================
 
 comp_data <- caper::comparative.data(
   phy = pgls_tree,
@@ -132,7 +156,10 @@ pgls_aic_table <- data.frame(
 cat("\n=== PGLS MODEL COMPARISON ===\n")
 print(pgls_aic_table)
 
-# 5. Define alternative branch-length assumptions
+
+# ==============================================================================
+# 3. BRANCH-LENGTH SENSITIVITY ANALYSIS
+# ==============================================================================
 
 tree_original <- pgls_tree
 
@@ -153,8 +180,6 @@ tree_list <- list(
   Grafen_05 = tree_grafen_05,
   Grafen_2 = tree_grafen_2
 )
-
-# 6. Refit all three models under each branch-length assumption
 
 model_list <- list(
   Morphology = logMP ~ PC1 + PC2,
@@ -200,8 +225,6 @@ for (tree_name in names(tree_list)) {
   }
 }
 
-# 7. Combine sensitivity results
-
 sensitivity_table <- do.call(
   rbind,
   sensitivity_results
@@ -213,51 +236,17 @@ sensitivity_table <- sensitivity_table[
     "Model", "Branch_lengths", "Term",
     "Estimate", "Std. Error", "t value",
     "Pr(>|t|)", "AIC", "Lambda"
-  )
+]
 ]
 
 cat("\n=== BRANCH-LENGTH SENSITIVITY RESULTS ===\n")
 print(sensitivity_table)
 
-# 8. Export results
 
-if (!dir.exists(here::here("output"))) {
-  dir.create(here::here("output"), recursive = TRUE)
-}
+# ==============================================================================
+# 4. PGLS MODEL DIAGNOSTICS: LAMBDA PROFILES AND RESIDUALS
+# ==============================================================================
 
-write.csv(
-  pgls_aic_table,
-  here::here("output", "PGLS_Model_Comparison.csv"),
-  row.names = FALSE
-)
-
-write.csv(
-  sensitivity_table,
-  here::here("output", "PGLS_Branch_Length_Sensitivity.csv"),
-  row.names = FALSE
-)
-
-write.csv(
-  summary(pgls_glob)$coefficients,
-  here::here("output", "PGLS_Global_Coefficients.csv")
-)
-
-cat("\nPGLS and branch-length sensitivity analyses completed.\n")
-
-
-
-
-
-
-
-
-
-
-################################################################################
-# PGLS MODEL DIAGNOSTICS: LAMBDA PROFILES, CONFIDENCE INTERVALS AND RESIDUALS
-################################################################################
-
-# 1. Profile likelihood for Pagel's lambda
 lambda_profile_morph <- caper::pgls.profile(
   pgls_morph, which = "lambda", N = 100
 )
@@ -270,7 +259,6 @@ lambda_profile_global <- caper::pgls.profile(
   pgls_glob, which = "lambda", N = 100
 )
 
-# 2. Confidence intervals for lambda
 lambda_ci_morph <- caper::pgls.confint(
   pgls_morph, which = "lambda", param.CI = 0.95
 )
@@ -283,9 +271,7 @@ lambda_ci_global <- caper::pgls.confint(
   pgls_glob, which = "lambda", param.CI = 0.95
 )
 
-# 3. Extract profile-likelihood results
 extract_lambda_profile <- function(profile, model_name) {
-  
   data.frame(
     Model = model_name,
     Lambda_ML = profile$opt,
@@ -307,8 +293,11 @@ lambda_diagnostics <- bind_rows(
 cat("\n=== PAGEL'S LAMBDA PROFILE-LIKELIHOOD RESULTS ===\n")
 print(lambda_diagnostics, digits = 5)
 
+# Export plots
+if (!dir.exists(here::here("output"))) {
+  dir.create(here::here("output"), recursive = TRUE)
+}
 
-# Plot likelihood profiles
 pdf(
   here::here("output", "PGLS_Lambda_Profiles.pdf"),
   width = 12,
@@ -334,8 +323,6 @@ plot(
 
 dev.off()
 
-
-# 5. Residual diagnostic plots
 pdf(
   here::here("output", "PGLS_Residual_Diagnostics.pdf"),
   width = 10,
@@ -374,17 +361,32 @@ for (model_name in names(models)) {
 
 dev.off()
 
-# 6. Export results
+
+# ==============================================================================
+# 5. EXPORT RESULTS
+# ==============================================================================
+
+write.csv(
+  pgls_aic_table,
+  here::here("output", "PGLS_Model_Comparison.csv"),
+  row.names = FALSE
+)
+
+write.csv(
+  sensitivity_table,
+  here::here("output", "PGLS_Branch_Length_Sensitivity.csv"),
+  row.names = FALSE
+)
+
 write.csv(
   lambda_diagnostics,
   here::here("output", "PGLS_Lambda_Profile_Results.csv"),
   row.names = FALSE
 )
 
-cat("\nPGLS diagnostic files saved in the output directory.\n")
+write.csv(
+  summary(pgls_glob)$coefficients,
+  here::here("output", "PGLS_Global_Coefficients.csv")
+)
 
-
-
-str(lambda_profile_morph)
-str(lambda_profile_eco)
-str(lambda_profile_global)
+cat("\nPGLS analysis, branch-length sensitivity, and diagnostic files saved successfully.\n")
