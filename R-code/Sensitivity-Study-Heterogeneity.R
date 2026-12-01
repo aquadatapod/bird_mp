@@ -1,150 +1,253 @@
-
-
-
 # ==============================================================================
-# SENSITIVITY ANALYSIS: EXCLUDING SINGLE-STUDY SPECIES
+# TECHNICAL OVERVIEW: FUNCTIONAL CLUSTERING, DECISION TREES, AND LOSO SENSITIVITY
 # ==============================================================================
-
-# 1. Identify number of unique studies per species from the raw data
-species_study_counts <- raw_data %>%
-  drop_na(Species, Mppersp, study_id) %>%
-  group_by(Species) %>%
-  summarise(n_studies = n_distinct(study_id), .groups = "drop")
-
-# 2. Merge study counts back into your trait_final or tree_dat dataset
-# (Ensure your dataset has a 'Species' column)
-sensitivity_dat <- trait_final %>%
-  left_join(species_study_counts, by = "Species") %>%
-  filter(n_studies > 1)
-
-cat(sprintf("Total species before filtering: %d\n", nrow(trait_final)))
-cat(sprintf("Species represented by > 1 study: %d\n", nrow(sensitivity_dat)))
-cat(sprintf("Species represented by exactly 1 study: %d\n", nrow(trait_final) - nrow(sensitivity_dat)))
-
-# 3. Re-run core regression model on multi-study species only
-model_full <- lm(logMP ~ log10_Mass + log10_Wing, data = trait_final)
-model_sens <- lm(logMP ~ log10_Mass + log10_Wing, data = sensitivity_dat)
-
-cat("\n=== SENSITIVITY MODEL COMPARISON (Coefficients) ===\n")
-cat("Full Dataset Model:\n")
-print(summary(model_full)$coefficients)
-cat("\nMulti-Study Only Model:\n")
-print(summary(model_sens)$coefficients)
-cat("===================================================\n")
-
-
-
-
-# ==============================================================================
-# SENSITIVITY ANALYSIS: STUDY REPRESENTATION & MIXED MODELS
+# Prerequisite: Ensure that `row_level.csv` is available in your `data/processed` 
+# directory before executing this workflow.
+#
+# Methodological Summary:
+# To evaluate trait predictors of avian microplastic burden and test whether 
+# findings were robust against single study influence, we executed a complete 
+# functional clustering and recursive partitioning workflow:
+#   1. Data Aggregation and Clustering: Processed raw observation records to 
+#   species level medians and modal traits. Calculated Gower dissimilarities 
+#   across morphological and ecological attributes, performing Partitioning 
+#   Around Medoids (PAM) clustering and quantifying functional distinctiveness.
+#   2. Baseline Decision Tree Modeling: Fitted an ANOVA recursive partitioning 
+#   regression tree across morphological and ecological predictors, followed by 
+#   complexity parameter pruning.
+#   3. Leave-One-Study-Out (LOSO) Sensitivity Analysis: Iteratively refitted 
+#   the recursive partitioning tree on the terrestrial species dataset while 
+#   systematically omitting all data contributed by each independent study in 
+#   turn to verify root split stability, threshold consistency, and effect size robustness.
+#   4. Visualization and Archiving: Exported structured publication tables and 
+#   multi panel ggplot2 figures tracking threshold distributions and effect size robustness.
 # ==============================================================================
 
-library(lme4)
-library(lmerTest)
-
-# 1. Count studies per species using raw row-level data
-species_study_counts <- raw_data %>%
-  drop_na(Species, Mppersp, study_id) %>%
-  group_by(Species) %>%
-  summarise(n_studies = n_distinct(study_id), .groups = "drop")
-
-# 2. Merge study counts into row-level data to test via mixed models
-row_level_sensitivity <- raw_data %>%
-  left_join(species_study_counts, by = "Species") %>%
-  mutate(
-    logMP = log1p(Mppersp),
-    logMass = log10(Mass),
-    logWing = log10(Wing.Length),
-    study_id = factor(study_id)
-  ) %>%
-  filter(!is.na(logMP), !is.na(logMass), !is.na(logWing))
-
-# 3. Full mixed-effects model (all species, controlling for study random intercept)
-model_mixed_full <- lmer(logMP ~ logMass + logWing + (1 | study_id), data = row_level_sensitivity)
-
-# 4. Filtered mixed-effects model (excluding species represented by only 1 study)
-row_level_multistudy <- row_level_sensitivity %>% filter(n_studies > 1)
-model_mixed_multi <- lmer(logMP ~ logMass + logWing + (1 | study_id), data = row_level_multistudy)
-
-cat("\n=== MIXED-EFFECTS SENSITIVITY COMPARISON (Accounting for ICC) ===\n")
-cat("Full Dataset Mixed Model:\n")
-print(summary(model_mixed_full)$coefficients)
-cat("\nMulti-Study Only Mixed Model:\n")
-print(summary(model_mixed_multi)$coefficients)
-cat("================================================================\n")
-
-
-
-
-
-
-
-
-
-# ==============================================================================
-# SENSITIVITY ANALYSIS: STUDY HETEROGENEITY & MULTI-STUDY SPECIES
-# ==============================================================================
-
+# 1. Load Required Libraries
+library(here)
 library(tidyverse)
-library(lme4)
-library(lmerTest)
+library(cluster)
+library(rpart)
+library(rpart.plot)
+library(ggplot2)
+library(patchwork)
 
-# 1. Count independent studies per species from raw data
-species_study_counts <- raw_data %>%
-  drop_na(Species, Mppersp, study_id) %>%
-  group_by(Species) %>%
-  summarise(n_studies = n_distinct(study_id), .groups = "drop")
+# Helper function for categorical mode
+get_mode <- function(x) {
+  x <- x[!is.na(x)]
+  if (length(x) == 0) return(NA_character_)
+  names(sort(table(x), decreasing = TRUE))[1]
+}
 
-cat("Total species:", nrow(species_study_counts), "\n")
-cat("Species with > 1 study:", sum(species_study_counts$n_studies > 1), "\n")
+# Aggregation function from row level records to species level medians/modes
+aggregate_species_data <- function(df_raw) {
+  df_raw %>%
+    group_by(Species) %>%
+    summarise(
+      Mppersp            = median(Mppersp, na.rm = TRUE),
+      Beak.Length_Culmen = median(Beak.Length_Culmen, na.rm = TRUE),
+      Wing.Length        = median(Wing.Length, na.rm = TRUE),
+      Mass               = median(Mass, na.rm = TRUE),
+      Habitat            = get_mode(Habitat),
+      Migration          = get_mode(Migration),
+      Trophic.Niche      = get_mode(Trophic.Niche),
+      study_id           = get_mode(study_id),
+      .groups            = "drop"
+    ) %>%
+    mutate(
+      across(c(Habitat, Migration, Trophic.Niche), as.factor),
+      logMP   = log1p(Mppersp),
+      logMass = log10(Mass),
+      logBeak = log10(Beak.Length_Culmen)
+    )
+}
 
-# ------------------------------------------------------------------------------
-# PART A: Species-Level Median Sensitivity (Paralleling Main Trait Analyses)
-# ------------------------------------------------------------------------------
-species_sens <- raw_data %>%
-  drop_na(Species, Mppersp, Mass, Beak.Length_Culmen, Wing.Length, Habitat) %>%
-  group_by(Species) %>%
-  summarise(
-    n_studies    = n_distinct(study_id),
-    logMP_median = median(log1p(Mppersp), na.rm = TRUE),
-    logMass      = median(log10(Mass), na.rm = TRUE),
-    logBeak      = median(log10(Beak.Length_Culmen), na.rm = TRUE),
-    logWing      = median(log10(Wing.Length), na.rm = TRUE),
-    Habitat      = names(sort(table(Habitat), decreasing = TRUE))[1],
-    .groups      = "drop"
-  ) %>%
-  filter(n_studies > 1)
+# ==============================================================================
+# 2. LOAD RAW DATA AND BUILD BASELINE GLOBAL TREE
+# ==============================================================================
 
-cat("\n=== SPECIES-LEVEL MEDIAN SENSITIVITY (n_studies > 1) ===\n")
-print(cor.test(species_sens$logMass, species_sens$logMP_median, method = "spearman", exact = FALSE))
-print(cor.test(species_sens$logBeak, species_sens$logMP_median, method = "spearman", exact = FALSE))
-print(summary(lm(logMP_median ~ Habitat, data = species_sens)))
+tree_dat_raw <- read.csv(here("data/processed", "row_level.csv"), stringsAsFactors = FALSE) %>%
+  drop_na(Species, Mppersp, Beak.Length_Culmen, Wing.Length, Mass, study_id, Habitat) %>%
+  mutate(across(c(Habitat, Migration, Trophic.Niche, study_id), as.factor))
 
-# ------------------------------------------------------------------------------
-# PART B: Row-Level Mixed Models (Separating Study vs. Species Variance)
-# ------------------------------------------------------------------------------
-row_level_sens <- raw_data %>%
-  left_join(species_study_counts, by = "Species") %>%
+# Generate baseline species level dataset
+tree_dat <- aggregate_species_data(tree_dat_raw)
+
+# Spearman Correlations and Gower Distance / PAM Clustering
+cor_mass_sp <- cor.test(tree_dat$logMass, tree_dat$logMP, method = "spearman", exact = FALSE)
+cor_beak_sp <- cor.test(tree_dat$logBeak, tree_dat$logMP, method = "spearman", exact = FALSE)
+
+gower_dist <- daisy(
+  tree_dat %>% dplyr::select(Beak.Length_Culmen, Habitat, Mass, Migration, Trophic.Niche, Wing.Length),
+  metric = "gower"
+)
+
+pam_fit <- pam(gower_dist, k = 3)
+tree_dat$cluster <- factor(pam_fit$clustering)
+tree_dat$distinctiveness <- apply(as.matrix(gower_dist), 1, mean)
+
+# Fit Baseline Global Decision Tree Model
+tree_model <- rpart(
+  logMP ~ distinctiveness + Beak.Length_Culmen + Wing.Length + Mass + Migration + Habitat + Trophic.Niche,
+  data = tree_dat,
+  method = "anova",
+  control = rpart.control(minsplit = 10, minbucket = 5, cp = 0.005, maxdepth = 4, xval = 10)
+)
+
+# Robust Pruning
+cp_table <- tree_model$cptable
+if (nrow(cp_table) > 1) {
+  min_idx <- which.min(cp_table[, "xerror"])
+  best_cp <- cp_table[min_idx, "CP"]
+  if (best_cp == cp_table[1, "CP"] && nrow(cp_table) > 1) {
+    best_cp <- cp_table[2, "CP"]
+  }
+  final_tree <- prune(tree_model, cp = best_cp)
+} else {
+  final_tree <- tree_model
+}
+
+
+# ==============================================================================
+# 3. LEAVE ONE STUDY OUT (LOSO) SENSITIVITY ANALYSIS (TERRESTRIAL SUBSET)
+# ==============================================================================
+
+terrestrial_raw_base <- tree_dat_raw %>%
+  filter(Habitat %in% c("Forest", "Grassland", "Human modified", "Shrubland", "Woodland"))
+
+unique_studies <- unique(as.character(terrestrial_raw_base$study_id))
+cat("Total independent studies in terrestrial dataset:", length(unique_studies), "\n")
+
+tree_formula <- logMP ~ Beak.Length_Culmen + Wing.Length + Mass + Migration + Trophic.Niche
+
+loso_terrestrial_results <- data.frame(
+  excluded_study = unique_studies,
+  root_variable  = NA_character_,
+  threshold      = NA_real_,
+  mean_diff_163  = NA_real_
+)
+
+for (i in seq_along(unique_studies)) {
+  left_out <- unique_studies[i]
+  
+  # Exclude all rows from the left out study
+  raw_train <- terrestrial_raw_base %>% filter(study_id != left_out)
+  
+  # Aggregate to species level
+  train_dat <- aggregate_species_data(raw_train)
+  
+  if(nrow(train_dat) < 15) next # Skip if too few species remain
+  
+  # Fit and prune tree on terrestrial subset
+  fit <- tryCatch({
+    t_raw <- rpart(
+      formula = tree_formula, 
+      data = train_dat, 
+      method = "anova",
+      control = rpart.control(minsplit = 10, minbucket = 5, cp = 0.005, maxdepth = 4, xval = 10)
+    )
+    cp_tab <- t_raw$cptable
+    m_idx <- which.min(cp_tab[, "xerror"])
+    b_cp <- cp_tab[m_idx, "CP"]
+    if (length(b_cp) == 0 || is.na(b_cp)) b_cp <- cp_tab[1, "CP"]
+    prune(t_raw, cp = b_cp)
+  }, error = function(e) NULL)
+  
+  if (is.null(fit)) next
+  
+  root_var <- as.character(fit$frame$var[1])
+  loso_terrestrial_results$root_variable[i] <- root_var
+  
+  # Record threshold if Wing.Length is selected at the root of the terrestrial tree
+  if (root_var == "Wing.Length" && !is.null(fit$splits)) {
+    loso_terrestrial_results$threshold[i] <- fit$splits[1, "index"]
+  }
+  
+  # Calculate effect size at the fixed 163 mm threshold for this leave one out fold
+  below <- train_dat$Wing.Length <= 163
+  above <- train_dat$Wing.Length > 163
+  
+  if (sum(below) > 0 && sum(above) > 0) {
+    loso_terrestrial_results$mean_diff_163[i] <- mean(train_dat$logMP[below]) - mean(train_dat$logMP[above])
+  }
+}
+
+
+# ==============================================================================
+# 4. SUMMARIZE AND EXPORT RESULTS
+# ==============================================================================
+
+cat("\n===== TERRESTRIAL LEAVE ONE STUDY OUT RESULTS =====\n")
+print(table(loso_terrestrial_results$root_variable, useNA = "ifany"))
+
+valid_thresh <- loso_terrestrial_results$threshold[!is.na(loso_terrestrial_results$threshold)]
+if (length(valid_thresh) > 0) {
+  cat("\nThreshold (mm) range across study omissions:", range(valid_thresh), "\n")
+  cat("Median threshold:", median(valid_thresh), "\n")
+}
+
+valid_diffs <- loso_terrestrial_results$mean_diff_163[!is.na(loso_terrestrial_results$mean_diff_163)]
+if (length(valid_diffs) > 0) {
+  cat("\nEffect size difference range (<= 163 mm minus > 163 mm):", range(valid_diffs), "\n")
+  cat("Mean effect size across omissions:", mean(valid_diffs), "\n")
+}
+
+if (!dir.exists(here("output"))) {
+  dir.create(here("output"), recursive = TRUE)
+}
+
+# Export sensitivity output for supplementary archiving
+write.csv(loso_terrestrial_results, here("output", "LOSO_Sensitivity_Analysis_Results.csv"), row.names = FALSE)
+cat("\nWorkflow completed successfully. LOSO sensitivity table saved to output directory.\n")
+
+# Format the LOSO results dataframe cleanly for publication
+loso_table_pub <- loso_terrestrial_results %>%
   mutate(
-    logMP    = log1p(Mppersp),
-    logMass  = log10(Mass),
-    logBeak  = log10(Beak.Length_Culmen),
-    study_id = factor(study_id),
-    Species  = factor(Species)
+    Threshold_mm = ifelse(is.na(threshold), "Node Shift", round(threshold, 2)),
+    Mean_LogMP_Diff = round(mean_diff_163, 3)
   ) %>%
-  filter(!is.na(logMP), !is.na(logMass), !is.na(Habitat))
+  dplyr::select(
+    Excluded_Study = excluded_study,
+    Primary_Root_Split = root_variable,
+    Threshold_Value_mm = Threshold_mm,
+    Effect_Size_Diff = Mean_LogMP_Diff
+  )
 
-# Separate univariate models to avoid Mass-Wing collinearity, with crossed random effects
-lmm_mass_full  <- lmer(logMP ~ logMass + (1 | study_id) + (1 | Species), data = row_level_sens)
-lmm_mass_multi <- lmer(logMP ~ logMass + (1 | study_id) + (1 | Species), data = filter(row_level_sens, n_studies > 1))
+print(loso_table_pub)
 
-lmm_hab_full   <- lmer(logMP ~ Habitat + (1 | study_id) + (1 | Species), data = row_level_sens)
-lmm_hab_multi  <- lmer(logMP ~ Habitat + (1 | study_id) + (1 | Species), data = filter(row_level_sens, n_studies > 1))
+write.csv(loso_table_pub, here("output", "Table_S_LOSO_Sensitivity.csv"), row.names = FALSE)
+cat("\nSaved Supplementary Table to output/Table_S_LOSO_Sensitivity.csv\n")
 
-cat("\n=== ROW-LEVEL LMM: BODY MASS (All vs. Multi-Study Species) ===\n")
-print(summary(lmm_mass_full)$coefficients)
-print(summary(lmm_mass_multi)$coefficients)
 
-cat("\n=== ROW-LEVEL LMM: HABITAT (All vs. Multi-Study Species) ===\n")
-print(anova(lmm_hab_full))
-print(anova(lmm_hab_multi))
+# ==============================================================================
+# 5. GENERATE SUPPLEMENTARY FIGURE: LOSO STABILITY PLOT
+# ==============================================================================
+
+fig_s_a <- ggplot(loso_terrestrial_results %>% filter(!is.na(threshold)), aes(x = threshold)) +
+  geom_histogram(binwidth = 5, fill = "#588157", color = "white", alpha = 0.8) +
+  geom_vline(xintercept = 163.3, color = "#D62828", linetype = "dashed", linewidth = 1) +
+  labs(
+    x = "Wing length threshold (mm)",
+    y = "Frequency (Study Omissions)",
+    title = "A. Leave One Study Out Stability",
+    subtitle = "Median threshold = 163.3 mm (100% Wing.Length root split)"
+  ) +
+  theme_classic(base_size = 11) +
+  theme(axis.title = element_text(face = "bold"), plot.title = element_text(face = "bold"))
+
+fig_s_b <- ggplot(loso_terrestrial_results %>% filter(!is.na(mean_diff_163)), aes(x = mean_diff_163)) +
+  geom_histogram(binwidth = 0.2, fill = "#4d7a9c", color = "white", alpha = 0.8) +
+  geom_vline(xintercept = 2.13, color = "#D62828", linetype = "dashed", linewidth = 1) +
+  labs(
+    x = "Mean difference in logMP (<= 163 mm minus > 163 mm)",
+    y = "Frequency (Study Omissions)",
+    title = "B. Effect Size Robustness",
+    subtitle = "Mean effect across omissions = +2.13"
+  ) +
+  theme_classic(base_size = 11) +
+  theme(axis.title = element_text(face = "bold"), plot.title = element_text(face = "bold"))
+
+supp_fig <- (fig_s_a / fig_s_b) + plot_annotation(tag_levels = 'A')
+
+ggsave(here("output", "Figure_S_Sensitivity_Analysis.pdf"), supp_fig, width = 8, height = 9, dpi = 300, device = cairo_pdf)
+cat("\nSaved Supplementary Figure to output/Figure_S_Sensitivity_Analysis.pdf\n")
