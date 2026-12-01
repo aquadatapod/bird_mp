@@ -1,11 +1,8 @@
 # ==============================================================================
-<<<<<<< HEAD
 # SENSITIVITY AND BOOTSTRAP STABILITY FOR TERRESTRIAL WING-LENGTH THRESHOLD
 # ==============================================================================
 
 # ==============================================================================
-=======
->>>>>>> d92430768769a134c2939bd7b0aab8791bd20e85
 # TECHNICAL OVERVIEW: TERRESTRIAL BOOTSTRAP AND THRESHOLD STABILITY
 # ==============================================================================
 # Prerequisite: Run major preprocessing scripts (e.g., figure-01.R, figure-02.R, 
