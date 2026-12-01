@@ -1,6 +1,26 @@
 # ==============================================================================
-# SCRIPT: FUNCTIONAL CLUSTERING, DECISION TREE MODELING & LOSO SENSITIVITY ANALYSIS
-# Purpose: Reproducible workflow for avian microplastic trait predictors & validation
+# TECHNICAL OVERVIEW: FUNCTIONAL CLUSTERING, DECISION TREES, AND LOSO SENSITIVITY
+# ==============================================================================
+# Prerequisite: Ensure that `row_level.csv` is available in your `data/processed` 
+# directory before executing this workflow.
+#
+# Methodological Summary:
+# To evaluate trait predictors of avian microplastic burden and test whether 
+# findings were robust against single study influence, we executed a complete 
+# functional clustering and recursive partitioning workflow:
+#   1. Data Aggregation and Clustering: Processed raw observation records to 
+#   species level medians and modal traits. Calculated Gower dissimilarities 
+#   across morphological and ecological attributes, performing Partitioning 
+#   Around Medoids (PAM) clustering and quantifying functional distinctiveness.
+#   2. Baseline Decision Tree Modeling: Fitted an ANOVA recursive partitioning 
+#   regression tree across morphological and ecological predictors, followed by 
+#   complexity parameter pruning.
+#   3. Leave-One-Study-Out (LOSO) Sensitivity Analysis: Iteratively refitted 
+#   the recursive partitioning tree on the terrestrial species dataset while 
+#   systematically omitting all data contributed by each independent study in 
+#   turn to verify root split stability, threshold consistency, and effect size robustness.
+#   4. Visualization and Archiving: Exported structured publication tables and 
+#   multi panel ggplot2 figures tracking threshold distributions and effect size robustness.
 # ==============================================================================
 
 # 1. Load Required Libraries
@@ -9,6 +29,8 @@ library(tidyverse)
 library(cluster)
 library(rpart)
 library(rpart.plot)
+library(ggplot2)
+library(patchwork)
 
 # Helper function for categorical mode
 get_mode <- function(x) {
@@ -17,7 +39,7 @@ get_mode <- function(x) {
   names(sort(table(x), decreasing = TRUE))[1]
 }
 
-# Aggregation function from row-level records to species-level medians/modes
+# Aggregation function from row level records to species level medians/modes
 aggregate_species_data <- function(df_raw) {
   df_raw %>%
     group_by(Species) %>%
@@ -41,17 +63,17 @@ aggregate_species_data <- function(df_raw) {
 }
 
 # ==============================================================================
-# 2. LOAD RAW DATA & BUILD BASELINE GLOBAL TREE
+# 2. LOAD RAW DATA AND BUILD BASELINE GLOBAL TREE
 # ==============================================================================
 
 tree_dat_raw <- read.csv(here("data/processed", "row_level.csv"), stringsAsFactors = FALSE) %>%
   drop_na(Species, Mppersp, Beak.Length_Culmen, Wing.Length, Mass, study_id, Habitat) %>%
   mutate(across(c(Habitat, Migration, Trophic.Niche, study_id), as.factor))
 
-# Generate baseline species-level dataset
+# Generate baseline species level dataset
 tree_dat <- aggregate_species_data(tree_dat_raw)
 
-# Spearman Correlations & Gower Distance / PAM Clustering
+# Spearman Correlations and Gower Distance / PAM Clustering
 cor_mass_sp <- cor.test(tree_dat$logMass, tree_dat$logMP, method = "spearman", exact = FALSE)
 cor_beak_sp <- cor.test(tree_dat$logBeak, tree_dat$logMP, method = "spearman", exact = FALSE)
 
@@ -87,7 +109,7 @@ if (nrow(cp_table) > 1) {
 
 
 # ==============================================================================
-# 3. LEAVE-ONE-STUDY-OUT (LOSO) SENSITIVITY ANALYSIS (TERRESTRIAL SUBSET)
+# 3. LEAVE ONE STUDY OUT (LOSO) SENSITIVITY ANALYSIS (TERRESTRIAL SUBSET)
 # ==============================================================================
 
 terrestrial_raw_base <- tree_dat_raw %>%
@@ -108,7 +130,7 @@ loso_terrestrial_results <- data.frame(
 for (i in seq_along(unique_studies)) {
   left_out <- unique_studies[i]
   
-  # Exclude all rows from the left-out study
+  # Exclude all rows from the left out study
   raw_train <- terrestrial_raw_base %>% filter(study_id != left_out)
   
   # Aggregate to species level
@@ -141,7 +163,7 @@ for (i in seq_along(unique_studies)) {
     loso_terrestrial_results$threshold[i] <- fit$splits[1, "index"]
   }
   
-  # Calculate effect size at the fixed 163 mm threshold for this leave-one-out fold
+  # Calculate effect size at the fixed 163 mm threshold for this leave one out fold
   below <- train_dat$Wing.Length <= 163
   above <- train_dat$Wing.Length > 163
   
@@ -150,11 +172,12 @@ for (i in seq_along(unique_studies)) {
   }
 }
 
+
 # ==============================================================================
-# 4. SUMMARIZE & EXPORT RESULTS
+# 4. SUMMARIZE AND EXPORT RESULTS
 # ==============================================================================
 
-cat("\n===== TERRESTRIAL LEAVE-ONE-STUDY-OUT RESULTS =====\n")
+cat("\n===== TERRESTRIAL LEAVE ONE STUDY OUT RESULTS =====\n")
 print(table(loso_terrestrial_results$root_variable, useNA = "ifany"))
 
 valid_thresh <- loso_terrestrial_results$threshold[!is.na(loso_terrestrial_results$threshold)]
@@ -169,15 +192,13 @@ if (length(valid_diffs) > 0) {
   cat("Mean effect size across omissions:", mean(valid_diffs), "\n")
 }
 
+if (!dir.exists(here("output"))) {
+  dir.create(here("output"), recursive = TRUE)
+}
+
 # Export sensitivity output for supplementary archiving
 write.csv(loso_terrestrial_results, here("output", "LOSO_Sensitivity_Analysis_Results.csv"), row.names = FALSE)
 cat("\nWorkflow completed successfully. LOSO sensitivity table saved to output directory.\n")
-# ==============================================================================
-# GENERATE SUPPLEMENTARY TABLE: LOSO SENSITIVITY SUMMARY
-# ==============================================================================
-
-library(tidyverse)
-library(here)
 
 # Format the LOSO results dataframe cleanly for publication
 loso_table_pub <- loso_terrestrial_results %>%
@@ -192,44 +213,33 @@ loso_table_pub <- loso_terrestrial_results %>%
     Effect_Size_Diff = Mean_LogMP_Diff
   )
 
-# View table in console
 print(loso_table_pub)
 
-# Save for Supplementary Material insertion
 write.csv(loso_table_pub, here("output", "Table_S_LOSO_Sensitivity.csv"), row.names = FALSE)
 cat("\nSaved Supplementary Table to output/Table_S_LOSO_Sensitivity.csv\n")
 
 
-
-
 # ==============================================================================
-# GENERATE SUPPLEMENTARY FIGURE: LOSO & BOOTSTRAP STABILITY PLOT
+# 5. GENERATE SUPPLEMENTARY FIGURE: LOSO STABILITY PLOT
 # ==============================================================================
 
-library(tidyverse)
-library(ggplot2)
-library(patchwork)
-library(here)
-
-# Panel A: LOSO Threshold Distribution
 fig_s_a <- ggplot(loso_terrestrial_results %>% filter(!is.na(threshold)), aes(x = threshold)) +
   geom_histogram(binwidth = 5, fill = "#588157", color = "white", alpha = 0.8) +
   geom_vline(xintercept = 163.3, color = "#D62828", linetype = "dashed", linewidth = 1) +
   labs(
-    x = "Wing-length threshold (mm)",
+    x = "Wing length threshold (mm)",
     y = "Frequency (Study Omissions)",
-    title = "A. Leave-One-Study-Out Stability",
+    title = "A. Leave One Study Out Stability",
     subtitle = "Median threshold = 163.3 mm (100% Wing.Length root split)"
   ) +
   theme_classic(base_size = 11) +
   theme(axis.title = element_text(face = "bold"), plot.title = element_text(face = "bold"))
 
-# Panel B: LOSO Effect Size Distribution
 fig_s_b <- ggplot(loso_terrestrial_results %>% filter(!is.na(mean_diff_163)), aes(x = mean_diff_163)) +
   geom_histogram(binwidth = 0.2, fill = "#4d7a9c", color = "white", alpha = 0.8) +
   geom_vline(xintercept = 2.13, color = "#D62828", linetype = "dashed", linewidth = 1) +
   labs(
-    x = "Mean difference in logMP (<=163 mm minus >163 mm)",
+    x = "Mean difference in logMP (<= 163 mm minus > 163 mm)",
     y = "Frequency (Study Omissions)",
     title = "B. Effect Size Robustness",
     subtitle = "Mean effect across omissions = +2.13"
@@ -237,9 +247,7 @@ fig_s_b <- ggplot(loso_terrestrial_results %>% filter(!is.na(mean_diff_163)), ae
   theme_classic(base_size = 11) +
   theme(axis.title = element_text(face = "bold"), plot.title = element_text(face = "bold"))
 
-# Combine panels
 supp_fig <- (fig_s_a / fig_s_b) + plot_annotation(tag_levels = 'A')
 
-# Save high-resolution PDF for submission
 ggsave(here("output", "Figure_S_Sensitivity_Analysis.pdf"), supp_fig, width = 8, height = 9, dpi = 300, device = cairo_pdf)
 cat("\nSaved Supplementary Figure to output/Figure_S_Sensitivity_Analysis.pdf\n")
